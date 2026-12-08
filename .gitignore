@@ -1,0 +1,7 @@
+.env
+*.secret.yaml
+k8s/secret.yaml
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/

@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-app-config
+  namespace: postgres-app
+data:
+  # In-cluster StatefulSet DNS (for external RDS, replace with your RDS endpoint)
+  DB_HOST: "postgres.postgres-app.svc.cluster.local"
+  DB_PORT: "5432"
+  DB_NAME: "appdb"
+  # Use "require" when connecting to managed AWS RDS / Cloud PostgreSQL
+  DB_SSLMODE: "prefer"
+  DB_POOL_MIN: "1"
+  DB_POOL_MAX: "5"
+  # Set to "true" so /readyz verifies PostgreSQL connectivity before serving traffic
+  READYZ_CHECK_DB: "true"

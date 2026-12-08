@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>K8s PostgreSQL Integration App</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 24px; background: var(--bg); color: var(--text); max-width: 1020px; margin-inline: auto; }
+    h1 { margin: 0 0 6px; font-size: 1.5rem; }
+    .sub { color: var(--muted); margin-bottom: 18px; font-size: 0.92rem; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .card h2 { margin: 0 0 12px; font-size: 1.05rem; color: var(--accent); }
+    .pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    .ok { background: rgba(34, 197, 94, 0.15); color: var(--ok); }
+    .warn { background: rgba(245, 158, 11, 0.15); color: var(--warn); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 12px; font-size: 0.84rem; color: #cbd5e1; }
+    .meta div { background: #0f172a; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+    .meta span { display: block; color: var(--muted); font-size: 0.75rem; margin-bottom: 2px; }
+    input, textarea, button { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: #0f172a; color: var(--text); font-size: 0.9rem; }
+    button { background: var(--accent); color: #0f172a; border: none; font-weight: 600; cursor: pointer; }
+    button.danger { background: var(--err); color: #fff; }
+    button.secondary { background: #334155; color: var(--text); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); }
+    .msg { font-size: 0.85rem; color: var(--accent); margin-top: 6px; min-height: 18px; }
+    code { background: #0f172a; padding: 2px 6px; border-radius: 4px; font-size: 0.82rem; }
+  </style>
+</head>
+<body>
+  <h1>Kubernetes PostgreSQL Integration App</h1>
+  <div class="sub">Running on Kubernetes / Amazon EKS &bull; FastAPI + Psycopg3 Pool + PostgreSQL</div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between; align-items: center;">
+      <h2 style="margin: 0;">PostgreSQL Connection Status</h2>
+      <div class="row" style="margin: 0;">
+        <button class="secondary" onclick="initSchema()">Init Table</button>
+        <button class="secondary" onclick="loadAll()">Refresh</button>
+      </div>
+    </div>
+    <div id="statusBox" style="margin-top: 10px;">Checking PostgreSQL connection...</div>
+    <div id="statusMeta" class="meta"></div>
+  </div>
+
+  <div class="card">
+    <h2>Insert Record into PostgreSQL</h2>
+    <div class="row">
+      <input type="text" id="noteTitle" placeholder="Title (e.g. Pod restart check)" style="width: 240px;" />
+      <input type="text" id="noteContent" placeholder="Persist this note across pod restarts..." style="flex: 1;" />
+      <button onclick="createNote()">Save Note</button>
+    </div>
+    <div id="formMsg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between; align-items: center;">
+      <h2 style="margin: 0;">Stored Notes <span id="servedBy" style="color: var(--muted); font-size: 0.8rem; font-weight: 400;"></span></h2>
+      <div class="row" style="margin: 0;">
+        <input type="text" id="searchInput" placeholder="Search title or content..." onkeydown="if(event.key==='Enter') loadNotes()" />
+        <button class="secondary" onclick="loadNotes()">Search</button>
+      </div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Title</th>
+          <th>Content</th>
+          <th>Written By Pod</th>
+          <th>Updated</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="notesBody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    async function checkStatus() {
+      const res = await fetch('/api/db/status');
+      const data = await res.json();
+      const cls = data.connected ? 'ok' : 'warn';
+      const label = data.connected
+        ? `CONNECTED (${data.host}:${data.port}/${data.database})`
+        : 'NOT CONNECTED';
+      document.getElementById('statusBox').innerHTML =
+        `<span class="pill ${cls}">${escapeHtml(label)}</span> <span style="margin-left:8px;color:#cbd5e1;">${escapeHtml(data.message)}</span>`;
+
+      const meta = document.getElementById('statusMeta');
+      if (data.connected) {
+        const versionShort = (data.server_version || '').split(' on ')[0];
+        meta.innerHTML = `
+          <div><span>Serving Pod</span><code>${escapeHtml(data.pod_name)}</code></div>
+          <div><span>PostgreSQL Version</span>${escapeHtml(versionShort || 'N/A')}</div>
+          <div><span>DB User / SSL</span>${escapeHtml(data.user)} (${escapeHtml(data.sslmode)})</div>
+          <div><span>Active Connections</span>${escapeHtml(data.active_connections)}</div>
+          <div><span>Stored Notes</span>${escapeHtml(data.note_count)}</div>
+        `;
+      } else {
+        meta.innerHTML = `
+          <div><span>Serving Pod</span><code>${escapeHtml(data.pod_name)}</code></div>
+          <div><span>Target Host</span>${escapeHtml(data.host || 'unset')}:${escapeHtml(data.port)}</div>
+          <div><span>Database</span>${escapeHtml(data.database || 'unset')}</div>
+        `;
+      }
+      return data.connected;
+    }
+
+    async function initSchema() {
+      const msg = document.getElementById('formMsg');
+      const res = await fetch('/api/db/init', { method: 'POST' });
+      const data = await res.json();
+      msg.textContent = res.ok ? `Schema initialized on pod ${data.pod_name}.` : `Error: ${data.detail}`;
+      await loadAll();
+    }
+
+    async function loadNotes() {
+      const tbody = document.getElementById('notesBody');
+      const search = document.getElementById('searchInput').value.trim();
+      const url = search ? `/api/notes?search=${encodeURIComponent(search)}` : '/api/notes';
+      const res = await fetch(url);
+      if (!res.ok) {
+        const err = await res.json();
+        tbody.innerHTML = `<tr><td colspan="6" style="color:#94a3b8;">${escapeHtml(err.detail)}</td></tr>`;
+        return;
+      }
+      const data = await res.json();
+      document.getElementById('servedBy').textContent = `(read served by pod: ${data.served_by_pod})`;
+      if (!data.notes.length) {
+        tbody.innerHTML = `<tr><td colspan="6" style="color:#94a3b8;">No notes stored in PostgreSQL yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = data.notes.map(n => `
+        <tr>
+          <td>${n.id}</td>
+          <td>${escapeHtml(n.title)}</td>
+          <td>${escapeHtml(n.content)}</td>
+          <td><code>${escapeHtml(n.pod_name)}</code></td>
+          <td>${escapeHtml(new Date(n.updated_at).toLocaleString())}</td>
+          <td>
+            <button class="secondary" onclick="editNote(${n.id}, '${escapeHtml(n.title).replace(/'/g, '&#39;')}', '${escapeHtml(n.content).replace(/'/g, '&#39;')}')">Edit</button>
+            <button class="danger" onclick="deleteNote(${n.id})">Delete</button>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    async function createNote() {
+      const title = document.getElementById('noteTitle').value.trim();
+      const content = document.getElementById('noteContent').value.trim();
+      const msg = document.getElementById('formMsg');
+      if (!title || !content) {
+        msg.textContent = 'Enter both a title and content.';
+        return;
+      }
+      const res = await fetch('/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, content })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        msg.textContent = `Saved note #${data.id} via pod ${data.pod_name}.`;
+        document.getElementById('noteTitle').value = '';
+        document.getElementById('noteContent').value = '';
+      } else {
+        msg.textContent = `Error: ${data.detail}`;
+      }
+      await loadAll();
+    }
+
+    async function editNote(id, currentTitle, currentContent) {
+      const title = prompt('Update title:', currentTitle);
+      if (title === null) return;
+      const content = prompt('Update content:', currentContent);
+      if (content === null) return;
+      const msg = document.getElementById('formMsg');
+      const res = await fetch(`/api/notes/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, content })
+      });
+      const data = await res.json();
+      msg.textContent = res.ok ? `Updated note #${id} via pod ${data.pod_name}.` : `Error: ${data.detail}`;
+      await loadAll();
+    }
+
+    async function deleteNote(id) {
+      const msg = document.getElementById('formMsg');
+      const res = await fetch(`/api/notes/${id}`, { method: 'DELETE' });
+      const data = await res.json();
+      msg.textContent = res.ok ? `Deleted note #${id}.` : `Error: ${data.detail}`;
+      await loadAll();
+    }
+
+    async function loadAll() {
+      const ok = await checkStatus();
+      if (ok) {
+        await loadNotes();
+      } else {
+        document.getElementById('notesBody').innerHTML =
+          `<tr><td colspan="6" style="color:#94a3b8;">Configure DB_HOST, DB_NAME, DB_USER, and DB_PASSWORD to query PostgreSQL.</td></tr>`;
+      }
+    }
+
+    loadAll();
+  </script>
+</body>
+</html>

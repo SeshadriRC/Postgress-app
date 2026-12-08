@@ -1,0 +1,21 @@
+# Optional NetworkPolicy: restrict PostgreSQL (5432) ingress ONLY to postgres-notes-app pods.
+# Requires a CNI that enforces NetworkPolicies (e.g., EKS VPC CNI Network Policy, Calico, Cilium).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-app-to-postgres
+  namespace: postgres-app
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: postgres-notes-app
+      ports:
+        - protocol: TCP
+          port: 5432
